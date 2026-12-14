@@ -206,6 +206,23 @@
     .budget-box { cursor: pointer; }
     .budget-box:active { opacity: .85; }
     .budget-box .b-val.neg { color: #e57373; }
+    .budget-box .b-val.pos { color: #81c784; }
+    /* Budget-Historie (Reiter Historie) */
+    .bh { border: 1px solid var(--gold); background: var(--gold-dim); border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
+    .bh-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+      font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--gold); font-weight: 700; }
+    .bh-head small { text-transform: none; letter-spacing: 0; color: var(--muted); font-weight: 400; }
+    .bh-total { padding: 10px 0 12px; border-bottom: 1px solid var(--border); }
+    .bh-total .bh-big { font-size: 26px; font-weight: 800; line-height: 1.1; }
+    .bh-total .bh-lbl { font-size: 11.5px; color: var(--muted); }
+    .bh-week { padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .bh-week:last-child { border-bottom: none; padding-bottom: 2px; }
+    .bh-row { display: flex; justify-content: space-between; gap: 10px; font-weight: 700; }
+    .bh-sub { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+    .bh-live { opacity: .9; }
+    .bh-live .bh-row span:first-child::after { content: ' · läuft'; color: var(--gold); font-weight: 400; font-size: 12px; }
+    .bh .pos { color: #81c784; }
+    .bh .neg { color: #e57373; }
     .budget-box .b-sub { font-size: 11.5px; color: var(--muted); }
     .budget-box .b-tap { font-size: 11px; color: var(--gold); margin-top: 6px; }
     .ausg-item { display: flex; justify-content: space-between; align-items: center; gap: 10px;
@@ -314,6 +331,7 @@
 
       <!-- ── HISTORIE ── -->
       <div class="view" id="viewHistorie">
+        <div id="budHist"></div>
         <div class="toolbar">
           <select id="filterHistArticle" onchange="renderHistorie()" style="flex:1; min-width:0;">
             <option value="">Alle Artikel</option>
@@ -546,6 +564,7 @@
   const state = {
     budget:    null,          // Wochenbudget (wws_config/budget, schreibt der VPS montags)
     ausgaben:  { kw: null, eintraege: [] },   // in der App abgezogene Einkäufe (wws_config/budget_ausgaben)
+    budHist:   null,          // abgeschlossene Wochen (wws_config/budget_historie, schreibt der VPS montags)
     budTopf:   'topf1',
     password:  DEFAULT_PW,
     pwLoaded:  false,
@@ -650,6 +669,10 @@
       state.ausgaben = { kw: d.kw || null, eintraege: Array.isArray(d.eintraege) ? d.eintraege : [] };
       renderBudget();
       if ($('modalBudget').style.display === 'block') renderAusgabenListe();
+    }, (err) => console.error(err));
+    fdb.doc('wws_config/budget_historie').onSnapshot((snap) => {
+      state.budHist = snap.exists ? snap.data() : null;
+      renderBudgetHistorie();
     }, (err) => console.error(err));
 
     // Artikel
@@ -1140,13 +1163,13 @@
     const vw = (t) => {
       if (t.vw_ist == null) return '';
       if (t.vw_budget == null) return `Letzte Woche eingekauft (Lexware): ${eurB(Math.round(t.vw_ist))}`;
-      const d = Math.round(t.vw_ist - t.vw_budget);
-      return `Letzte Woche (Lexware): ${eurB(Math.round(t.vw_ist))} von ${eurB(Math.round(t.vw_budget))} <span class="${d > 0 ? 'b-over' : 'b-under'}">(${d > 0 ? '+' : ''}${eurB(d)})</span>`;
+      const d = t.vw_budget - t.vw_ist;   // + = unter Budget (grün), wie in der Budget-Historie
+      return `Letzte Woche (Lexware): ${eurB(Math.round(t.vw_ist))} von ${eurB(Math.round(t.vw_budget))} <span class="${Math.round(d) < 0 ? 'b-over' : 'b-under'}">(${eurS(d)})</span>`;
     };
     const zeile = (name, key) => {
       const t = b[key], aus = ausgegeben(key), rest = t.budget - aus;
       return `<div class="b-row"><span>${name}<br><span class="b-sub">Budget ${eurB(Math.round(t.budget))}${aus ? ' · abgezogen ' + eurB(aus) : ''}</span></span>`
-        + `<span style="text-align:right"><span class="b-sub">noch frei</span><br><span class="b-val${rest < 0 ? ' neg' : ''}">${eurB(rest)}</span></span></div>`
+        + `<span style="text-align:right"><span class="b-sub">noch frei</span><br><span class="b-val ${rest < 0 ? 'neg' : 'pos'}">${eurB(rest)}</span></span></div>`
         + (vw(t) ? `<div class="b-vw">${vw(t)}</div>` : '');
     };
     const kopf = `<div class="b-head">💶 Einkaufsbudget ${esc(b.kw || '')} · inkl. MwSt.</div>`;
@@ -1158,6 +1181,43 @@
       boxes.einkauf.onclick = () => openBudgetModal(state.budTopf || 'topf1');
     }
     Object.values(boxes).forEach(x => x && x.classList.add('show'));
+    renderBudgetHistorie();
+  }
+
+  // Budget-Historie: + = unter Budget (grün), − = drüber (rot); Gesamt läuft ab Start (KW 48) durch.
+  const eurS = (x) => { const r = Math.round(Number(x) || 0); return (r > 0 ? '+' : r < 0 ? '−' : '±') + Math.abs(r).toLocaleString('de-DE') + ' €'; };
+  const farbe = (x) => (Math.round(x) < 0 ? 'neg' : 'pos');
+  const eur0 = (x) => Math.round(Number(x) || 0).toLocaleString('de-DE');
+  function renderBudgetHistorie() {
+    const box = $('budHist');
+    if (!box) return;
+    const h = state.budHist, b = state.budget;
+    const wochen = (h && Array.isArray(h.wochen) ? h.wochen.slice() : []).sort((x, y) => String(x.mo).localeCompare(String(y.mo)));
+    if (!wochen.length && !b) { box.innerHTML = ''; return; }
+    let g1 = 0, g2 = 0;
+    const zeilen = wochen.map(w => {
+      const d1 = w.b1 - w.i1, d2 = w.b2 - w.i2;
+      g1 += d1; g2 += d2;
+      return { w, d1, d2, d: d1 + d2, gesamt: g1 + g2 };
+    }).reverse();
+    const startKw = wochen.length ? String(wochen[0].kw).split(' (')[0] : '';
+    let html = `<div class="bh"><div class="bh-head"><span>💶 Budget-Historie</span><small>+ = unter Budget</small></div>`;
+    if (wochen.length) {
+      html += `<div class="bh-total"><div class="bh-lbl">Gesamt seit ${esc(startKw)} (Lexware, inkl. MwSt.)</div>`
+        + `<div class="bh-big ${farbe(g1 + g2)}">${eurS(g1 + g2)}</div>`
+        + `<div class="bh-sub">Getränke &amp; Food <b class="${farbe(g1)}">${eurS(g1)}</b> · Tabak &amp; Kohle <b class="${farbe(g2)}">${eurS(g2)}</b></div></div>`;
+    }
+    if (b && b.topf1 && b.topf2 && !wochen.some(w => w.kw && b.kw && String(b.kw).startsWith(String(w.kw).split(' (')[0] + ' '))) {
+      const r1 = b.topf1.budget - ausgegeben('topf1'), r2 = b.topf2.budget - ausgegeben('topf2');
+      html += `<div class="bh-week bh-live"><div class="bh-row"><span>${esc(String(b.kw || '').replace(/–.*\)/, ')'))}</span><span class="${farbe(r1 + r2)}">${eurS(r1 + r2)}</span></div>`
+        + `<div class="bh-sub">In der App abgezogen: Getränke ${eur0(ausgegeben('topf1'))} / ${eur0(b.topf1.budget)} <b class="${farbe(r1)}">${eurS(r1)}</b>`
+        + ` · Tabak ${eur0(ausgegeben('topf2'))} / ${eur0(b.topf2.budget)} <b class="${farbe(r2)}">${eurS(r2)}</b><br>zählt ab Montag mit dem Lexware-Wert zur Gesamtzahl</div></div>`;
+    }
+    html += zeilen.map(z => `<div class="bh-week"><div class="bh-row"><span>${esc(z.w.kw)}</span><span class="${farbe(z.d)}">${eurS(z.d)}</span></div>`
+      + `<div class="bh-sub">Getränke ${eur0(z.w.i1)} / ${eur0(z.w.b1)} <b class="${farbe(z.d1)}">${eurS(z.d1)}</b>`
+      + ` · Tabak ${eur0(z.w.i2)} / ${eur0(z.w.b2)} <b class="${farbe(z.d2)}">${eurS(z.d2)}</b>`
+      + `<br>Gesamt danach: <b class="${farbe(z.gesamt)}">${eurS(z.gesamt)}</b></div></div>`).join('');
+    box.innerHTML = html + '</div>';
   }
 
   function setBudTopf(topf) {
